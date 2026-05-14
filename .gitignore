@@ -1,0 +1,27 @@
+# deps + build
+  node_modules
+  dist
+  build
+  coverage
+  .turbo
+
+  # env (never committed)
+  .env
+  .env.*
+  !.env.example
+
+  # logs + os cruft
+  *.log
+  .DS_Store
+  .vscode
+  .idea
+
+  # local databases
+  loop.db
+  loop.db-*
+  mcphawk.db
+  mcphawk.db-*
+
+  # AI tooling (per feedback_ai_transparency.md)
+  CLAUDE.md
+  .claude/
