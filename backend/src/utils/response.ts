@@ -10,11 +10,7 @@ export const ok = <T>(data: T, message = "ok"): ApiResponse<T> => ({
   message,
 });
 
-export const fail = (
-  code: string,
-  message: string,
-  details?: unknown,
-): ApiResponse<null> => ({
+export const fail = (code: string, message: string, details?: unknown): ApiResponse<null> => ({
   data: null,
   error: details !== undefined ? { code, details } : { code },
   message,
