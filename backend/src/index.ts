@@ -1,7 +1,12 @@
 import express from "express";
 import { pinoHttp } from "pino-http";
 import { env } from "./config/env.js";
+import { getDb } from "./db/connection.js";
+import { runMigrations } from "./db/migrate.js";
 import { healthRouter } from "./routes/health.js";
+
+const db = getDb();
+runMigrations(db);
 
 const app = express();
 
@@ -16,6 +21,7 @@ const server = app.listen(env.PORT, () => {
 
 // const shutdown = (signal: string) => () => {
 //   console.log(`received ${signal}, shutting down`);
+//   closeDb();
 //   server.close(() => process.exit(0));
 // };
 // process.on("SIGTERM", shutdown("SIGTERM"));
