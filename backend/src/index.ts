@@ -16,7 +16,7 @@ app.use(express.json({ limit: "1mb" }));
 app.use("/api/health", healthRouter);
 
 const server = app.listen(env.PORT, () => {
-  console.log(`loop backend listening on http://localhost:${env.PORT}`);
+  console.log(`argus backend listening on http://localhost:${env.PORT}`);
 });
 
 // const shutdown = (signal: string) => () => {

@@ -5,7 +5,7 @@ import Database from "better-sqlite3";
 import { afterAll, describe, expect, it } from "vitest";
 import { runMigrations } from "../src/db/migrate.js";
 
-const TMP_DB = join(tmpdir(), `loop-test-${Date.now()}.db`);
+const TMP_DB = join(tmpdir(), `argus-test-${Date.now()}.db`);
 
 describe("db migrations", () => {
   afterAll(() => {

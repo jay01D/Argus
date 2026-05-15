@@ -1,5 +1,5 @@
 {
-  "name": "@loop/backend",
+  "name": "@argus/backend",
   "version": "0.0.0",
   "private": true,
   "type": "module",

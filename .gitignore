@@ -17,8 +17,8 @@
   .idea
 
   # local databases
-  loop.db
-  loop.db-*
+  argus.db
+  argus.db-*
   mcphawk.db
   mcphawk.db-*
 
