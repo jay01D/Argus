@@ -6,7 +6,8 @@
     "useIgnoreFile": true
   },
   "files": {
-    "ignoreUnknown": true
+    "ignoreUnknown": true,
+    "includes": ["**", "!**/*.css"]
   },
   "linter": {
     "enabled": true,
@@ -47,5 +48,9 @@
         "organizeImports": "on"
       }
     }
+  },
+  "css": {
+    "linter": { "enabled": false },
+    "formatter": { "enabled": false }
   }
 }
