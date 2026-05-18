@@ -1,27 +1,27 @@
 # deps + build
-  node_modules
-  dist
-  build
-  coverage
-  .turbo
+node_modules
+dist
+build
+coverage
+.turbo
 
-  # env (never committed)
-  .env
-  .env.*
-  !.env.example
+# env (never committed)
+.env
+.env.*
+!.env.example
 
-  # logs + os cruft
-  *.log
-  .DS_Store
-  .vscode
-  .idea
+# logs + os cruft
+*.log
+.DS_Store
+.vscode
+.idea
 
-  # local databases
-  argus.db
-  argus.db-*
-  mcphawk.db
-  mcphawk.db-*
+# local databases
+argus.db
+argus.db-*
+mcphawk.db
+mcphawk.db-*
 
-  # AI tooling (per feedback_ai_transparency.md)
-  CLAUDE.md
-  .claude/
+# AI tooling (per feedback_ai_transparency.md)
+CLAUDE.md
+.claude/
