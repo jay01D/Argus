@@ -65,3 +65,42 @@ export function writeEvent(
        VALUES (?, ?, ?, ?)`,
   ).run(runId, type, JSON.stringify(payload), Date.now());
 }
+
+export interface RunRow {
+  id: string;
+  model: string;
+  system_prompt: string;
+  task: string;
+  status: string;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_cache_read_tokens: number;
+  total_cache_creation_tokens: number;
+  total_cost_usd: number;
+  error_message: string | null;
+  started_at: number | null;
+  ended_at: number | null;
+  created_at: number;
+}
+
+export interface EventRow {
+  id: number;
+  run_id: string;
+  type: string;
+  payload_json: string;
+  ts: number;
+}
+
+export function getRun(db: Database.Database, runId: string): RunRow | undefined {
+  return db.prepare("SELECT * FROM runs WHERE id = ?").get(runId) as RunRow | undefined;
+}
+
+export function listRuns(db: Database.Database, limit = 50): RunRow[] {
+  return db.prepare("SELECT * FROM runs ORDER BY created_at DESC LIMIT ?").all(limit) as RunRow[];
+}
+
+export function getEvents(db: Database.Database, runId: string, sinceId = 0): EventRow[] {
+  return db
+    .prepare("SELECT * FROM events WHERE run_id = ? AND id > ? ORDER BY id ASC")
+    .all(runId, sinceId) as EventRow[];
+}

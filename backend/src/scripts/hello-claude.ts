@@ -50,14 +50,18 @@ async function main() {
       }
 
       if (e.type === "content_block_start") {
-        const ev = e.payload as { content_block: { type: string; name?: string; id?: string } };
+        const ev = e.payload as {
+          content_block: { type: string; name?: string; id?: string };
+        };
         if (ev.content_block.type === "tool_use") {
           console.log(`\n[tool_use start] name=${ev.content_block.name} id=${ev.content_block.id}`);
         }
       }
 
       if (e.type === "content_block_delta") {
-        const ev = e.payload as { delta: { type: string; text?: string; partial_json?: string } };
+        const ev = e.payload as {
+          delta: { type: string; text?: string; partial_json?: string };
+        };
         if (ev.delta.type === "text_delta" && ev.delta.text) {
           process.stdout.write(ev.delta.text);
         }
