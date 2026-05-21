@@ -1,8 +1,14 @@
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { env } from "../config/env.js";
 import { getDb } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
-import { completeRun, createRun, errorRun, writeEvent } from "../services/runs.js";
+import { executeRun } from "../services/agent.js";
+import { createRun } from "../services/runs.js";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const CALCULATOR_PATH = resolve(__dirname, "../mcp-servers/calculator.ts");
 
 if (!env.ANTHROPIC_API_KEY) {
   console.error("missing ANTHROPIC_API_KEY in backend/.env");
@@ -12,34 +18,11 @@ if (!env.ANTHROPIC_API_KEY) {
 const db = getDb();
 runMigrations(db);
 
-const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
+const anthropic = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
 
 const MODEL = "claude-sonnet-4-6";
 const SYSTEM = "You are a helpful assistant.";
 const TASK = "What is 17 + 25? Use the add_numbers tool.";
-
-const TOOLS: Anthropic.Tool[] = [
-  {
-    name: "add_numbers",
-    description: "Add two numbers and return the sum.",
-    input_schema: {
-      type: "object",
-      properties: {
-        a: { type: "number", description: "First number" },
-        b: { type: "number", description: "Second number" },
-      },
-      required: ["a", "b"],
-    },
-  },
-];
-
-function runTool(name: string, input: unknown): string {
-  if (name === "add_numbers") {
-    const { a, b } = input as { a: number; b: number };
-    return String(a + b);
-  }
-  throw new Error(`unknown tool: ${name}`);
-}
 
 async function main() {
   const runId = createRun(db, {
@@ -50,108 +33,53 @@ async function main() {
 
   console.log(`run started: ${runId}`);
 
-  const messages: Anthropic.MessageParam[] = [{ role: "user", content: TASK }];
+  await executeRun({
+    db,
+    anthropic,
+    runId,
+    model: MODEL,
+    systemPrompt: SYSTEM,
+    task: TASK,
+    mcpServers: [{ command: "npx", args: ["tsx", CALCULATOR_PATH] }],
+    onEvent: (e) => {
+      if (e.type === "tools_discovered") {
+        const payload = e.payload as { tools: { name: string }[] };
+        console.log(
+          `discovered ${payload.tools.length} tool(s): ${payload.tools.map((t) => t.name).join(", ")}\n`,
+        );
+      }
 
-  let totalInput = 0;
-  let totalOutput = 0;
-  let totalCacheRead = 0;
-  let totalCacheCreate = 0;
-  let turn = 0;
-  let finalStopReason: string | null = null;
-
-  try {
-    while (true) {
-      turn++;
-      console.log(`\n[turn ${turn}] streaming...`);
-
-      const stream = client.messages.stream({
-        model: MODEL,
-        max_tokens: 1024,
-        system: SYSTEM,
-        tools: TOOLS,
-        messages,
-      });
-
-      for await (const event of stream) {
-        writeEvent(db, runId, event.type, event);
-
-        if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
-          console.log(
-            `\n[tool_use start] name=${event.content_block.name} id=${event.content_block.id}`,
-          );
-        }
-
-        if (event.type === "content_block_delta") {
-          if (event.delta.type === "text_delta") {
-            process.stdout.write(event.delta.text);
-          }
-          if (event.delta.type === "input_json_delta") {
-            process.stdout.write(event.delta.partial_json);
-          }
+      if (e.type === "content_block_start") {
+        const ev = e.payload as { content_block: { type: string; name?: string; id?: string } };
+        if (ev.content_block.type === "tool_use") {
+          console.log(`\n[tool_use start] name=${ev.content_block.name} id=${ev.content_block.id}`);
         }
       }
 
-      const final = await stream.finalMessage();
-      totalInput += final.usage.input_tokens;
-      totalOutput += final.usage.output_tokens;
-      totalCacheRead += final.usage.cache_read_input_tokens ?? 0;
-      totalCacheCreate += final.usage.cache_creation_input_tokens ?? 0;
-      finalStopReason = final.stop_reason;
-
-      messages.push({ role: "assistant", content: final.content });
-
-      if (final.stop_reason !== "tool_use") {
-        process.stdout.write("\n");
-        break;
+      if (e.type === "content_block_delta") {
+        const ev = e.payload as { delta: { type: string; text?: string; partial_json?: string } };
+        if (ev.delta.type === "text_delta" && ev.delta.text) {
+          process.stdout.write(ev.delta.text);
+        }
+        if (ev.delta.type === "input_json_delta" && ev.delta.partial_json) {
+          process.stdout.write(ev.delta.partial_json);
+        }
       }
 
-      const toolResults: Anthropic.ToolResultBlockParam[] = [];
-      for (const block of final.content) {
-        if (block.type !== "tool_use") continue;
-
-        const result = runTool(block.name, block.input);
-        console.log(`\n[tool executed] ${block.name}(${JSON.stringify(block.input)}) -> ${result}`);
-
-        writeEvent(db, runId, "tool_executed", {
-          tool_use_id: block.id,
-          name: block.name,
-          input: block.input,
-          output: result,
-        });
-
-        toolResults.push({
-          type: "tool_result",
-          tool_use_id: block.id,
-          content: result,
-        });
+      if (e.type === "mcp_response") {
+        const p = e.payload as { name: string; output: string };
+        console.log(`\n[tool executed via mcp] ${p.name} -> ${p.output}`);
       }
+    },
+  });
 
-      messages.push({ role: "user", content: toolResults });
-    }
-
-    completeRun(db, runId, {
-      input_tokens: totalInput,
-      output_tokens: totalOutput,
-      cache_read_input_tokens: totalCacheRead,
-      cache_creation_input_tokens: totalCacheCreate,
-    });
-
-    console.log("\n--- run summary ---");
-    console.log("run_id:        ", runId);
-    console.log("turns:         ", turn);
-    console.log("stop_reason:   ", finalStopReason);
-    console.log("input_tokens:  ", totalInput);
-    console.log("output_tokens: ", totalOutput);
-    console.log("");
-    console.log("inspect events with:");
-    console.log(
-      `  sqlite3 backend/argus.db "SELECT type, ts FROM events WHERE run_id='${runId}' ORDER BY id;"`,
-    );
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    errorRun(db, runId, msg);
-    throw err;
-  }
+  console.log("\n--- run summary ---");
+  console.log("run_id:        ", runId);
+  console.log("");
+  console.log("inspect events with:");
+  console.log(
+    `  sqlite3 backend/argus.db "SELECT type, ts FROM events WHERE run_id='${runId}' ORDER BY id;"`,
+  );
 }
 
 main().catch((err) => {

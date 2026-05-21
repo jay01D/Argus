@@ -1,8 +1,13 @@
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { callTool, closeMcp, spawnMcpServer } from "../services/mcp.js";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const CALCULATOR_PATH = resolve(__dirname, "../mcp-servers/calculator.ts");
 
 async function main() {
   console.log("spawning calculator MCP server...");
-  const client = await spawnMcpServer("npx", ["tsx", "backend/src/mcp-servers/calculator.ts"]);
+  const client = await spawnMcpServer("npx", ["tsx", CALCULATOR_PATH]);
   console.log("connected.\n");
 
   console.log("listing tools...");
