@@ -4,6 +4,7 @@ dist
 build
 coverage
 .turbo
+*.tsbuildinfo
 
 # env (never committed)
 .env
