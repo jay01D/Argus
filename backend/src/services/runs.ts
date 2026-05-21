@@ -24,7 +24,12 @@ export function createRun(db: Database.Database, input: CreateRunInput): string 
   return id;
 }
 
-export function completeRun(db: Database.Database, runId: string, usage: UsageStats): void {
+export function completeRun(
+  db: Database.Database,
+  runId: string,
+  usage: UsageStats,
+  costUsd = 0,
+): void {
   db.prepare(
     `UPDATE runs
        SET status = 'completed',
@@ -32,6 +37,7 @@ export function completeRun(db: Database.Database, runId: string, usage: UsageSt
            total_output_tokens = ?,
            total_cache_read_tokens = ?,
            total_cache_creation_tokens = ?,
+           total_cost_usd = ?,
            ended_at = ?
        WHERE id = ?`,
   ).run(
@@ -39,6 +45,7 @@ export function completeRun(db: Database.Database, runId: string, usage: UsageSt
     usage.output_tokens,
     usage.cache_read_input_tokens ?? 0,
     usage.cache_creation_input_tokens ?? 0,
+    costUsd,
     Date.now(),
     runId,
   );
@@ -52,6 +59,33 @@ export function errorRun(db: Database.Database, runId: string, errorMessage: str
            ended_at = ?
        WHERE id = ?`,
   ).run(errorMessage, Date.now(), runId);
+}
+
+export function cancelRun(
+  db: Database.Database,
+  runId: string,
+  usage: UsageStats,
+  costUsd = 0,
+): void {
+  db.prepare(
+    `UPDATE runs
+       SET status = 'cancelled',
+           total_input_tokens = ?,
+           total_output_tokens = ?,
+           total_cache_read_tokens = ?,
+           total_cache_creation_tokens = ?,
+           total_cost_usd = ?,
+           ended_at = ?
+       WHERE id = ?`,
+  ).run(
+    usage.input_tokens,
+    usage.output_tokens,
+    usage.cache_read_input_tokens ?? 0,
+    usage.cache_creation_input_tokens ?? 0,
+    costUsd,
+    Date.now(),
+    runId,
+  );
 }
 
 export function writeEvent(

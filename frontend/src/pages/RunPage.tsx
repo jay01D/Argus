@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { getEvents, getRun, WS_BASE } from "@/lib/api";
+import { Button } from "@/components/ui/button";
+import { cancelRun, getEvents, getRun, WS_BASE } from "@/lib/api";
 import type { RunRow } from "@/lib/types";
 
 interface TimelineEvent {
@@ -19,21 +20,23 @@ export default function RunPage() {
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>("loading");
   const [error, setError] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
+  const [liveCost, setLiveCost] = useState<number | null>(null);
+  const [cancelling, setCancelling] = useState(false);
 
   useEffect(() => {
     if (!runId) return;
-    let cancelled = false;
+    let cancelledFlag = false;
     let ws: WebSocket | null = null;
     let localIdCounter = 0;
 
     async function init() {
       try {
         const runData = await getRun(runId as string);
-        if (cancelled) return;
+        if (cancelledFlag) return;
         setRun(runData);
 
         const pastEvents = await getEvents(runId as string);
-        if (cancelled) return;
+        if (cancelledFlag) return;
 
         const parsed: TimelineEvent[] = pastEvents.map((e) => ({
           type: e.type,
@@ -42,6 +45,15 @@ export default function RunPage() {
           localId: localIdCounter++,
         }));
         setEvents(parsed);
+
+        // Initialize liveCost from any past usage_update event
+        for (let i = parsed.length - 1; i >= 0; i--) {
+          if (parsed[i].type === "usage_update") {
+            const p = parsed[i].payload as { cost_usd?: number };
+            if (typeof p.cost_usd === "number") setLiveCost(p.cost_usd);
+            break;
+          }
+        }
 
         ws = new WebSocket(`${WS_BASE}/ws/runs/${runId}`);
         ws.onopen = () => setConnectionStatus("connected");
@@ -60,10 +72,14 @@ export default function RunPage() {
               localId: localIdCounter++,
             },
           ]);
-          if (data.type === "message_stop") {
+          if (data.type === "usage_update") {
+            const p = data.payload as { cost_usd?: number };
+            if (typeof p.cost_usd === "number") setLiveCost(p.cost_usd);
+          }
+          if (data.type === "message_stop" || data.type === "cancelled" || data.type === "error") {
             getRun(runId as string)
               .then((r) => {
-                if (!cancelled) setRun(r);
+                if (!cancelledFlag) setRun(r);
               })
               .catch(() => {});
           }
@@ -78,7 +94,7 @@ export default function RunPage() {
     init();
 
     return () => {
-      cancelled = true;
+      cancelledFlag = true;
       ws?.close();
     };
   }, [runId]);
@@ -103,6 +119,17 @@ export default function RunPage() {
       .join("\n\n");
   }, [events]);
 
+  async function handleCancel() {
+    if (!runId || cancelling) return;
+    setCancelling(true);
+    try {
+      await cancelRun(runId);
+    } catch (err) {
+      console.error("cancel failed:", err);
+      setCancelling(false);
+    }
+  }
+
   if (error) {
     return (
       <div className="space-y-2">
@@ -118,6 +145,9 @@ export default function RunPage() {
     return <p className="text-muted-foreground">Loading…</p>;
   }
 
+  const isRunning = run.status === "running";
+  const displayCost = liveCost ?? run.total_cost_usd ?? 0;
+
   return (
     <div className="space-y-6">
       <header className="space-y-2">
@@ -125,6 +155,12 @@ export default function RunPage() {
           <h1 className="text-xl font-bold font-mono">{run.id}</h1>
           <StatusBadge status={run.status} />
           <ConnectionBadge status={connectionStatus} />
+          <span className="ml-auto font-mono text-sm">${displayCost.toFixed(4)}</span>
+          {isRunning && (
+            <Button variant="destructive" size="sm" onClick={handleCancel} disabled={cancelling}>
+              {cancelling ? "Cancelling…" : "Cancel"}
+            </Button>
+          )}
         </div>
         <p className="text-sm text-muted-foreground">
           {run.model} · {run.total_input_tokens} in / {run.total_output_tokens} out tokens
@@ -192,7 +228,13 @@ export default function RunPage() {
 
 function StatusBadge({ status }: { status: string }) {
   const color =
-    status === "completed" ? "bg-green-700" : status === "errored" ? "bg-red-700" : "bg-blue-700";
+    status === "completed"
+      ? "bg-green-700"
+      : status === "errored"
+        ? "bg-red-700"
+        : status === "cancelled"
+          ? "bg-orange-700"
+          : "bg-blue-700";
   return <span className={`text-xs px-2 py-0.5 rounded-full ${color} text-white`}>{status}</span>;
 }
 
@@ -210,6 +252,8 @@ function typeColor(type: string): string {
   if (type.startsWith("mcp_")) return "text-purple-400";
   if (type === "tool_executed") return "text-green-400";
   if (type === "tools_discovered") return "text-cyan-400";
+  if (type === "usage_update") return "text-yellow-400";
+  if (type === "cancelled") return "text-orange-400";
   if (type === "max_turns_exceeded" || type === "error") return "text-red-400";
   return "text-zinc-300";
 }

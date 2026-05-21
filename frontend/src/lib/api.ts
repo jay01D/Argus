@@ -37,3 +37,7 @@ export function getEvents(runId: string, sinceId = 0): Promise<EventRow[]> {
 export function listRuns(): Promise<RunRow[]> {
   return api("/api/runs");
 }
+
+export function cancelRun(runId: string): Promise<{ runId: string }> {
+  return api(`/api/runs/${runId}/cancel`, { method: "POST" });
+}

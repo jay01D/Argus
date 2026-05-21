@@ -1,7 +1,8 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import type Database from "better-sqlite3";
 import { callTool, closeMcp, spawnMcpServer } from "./mcp.js";
-import { completeRun, errorRun, writeEvent } from "./runs.js";
+import { computeCost } from "./pricing.js";
+import { cancelRun, completeRun, errorRun, writeEvent } from "./runs.js";
 
 export interface McpServerSpec {
   command: string;
@@ -23,7 +24,15 @@ export interface ExecuteRunInput {
   mcpServers: McpServerSpec[];
   maxTokens?: number;
   maxTurns?: number;
+  signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
+}
+
+class CancelledError extends Error {
+  constructor() {
+    super("run cancelled by user");
+    this.name = "CancelledError";
+  }
 }
 
 export async function executeRun(input: ExecuteRunInput): Promise<void> {
@@ -37,6 +46,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<void> {
     mcpServers,
     maxTokens = 1024,
     maxTurns = 20,
+    signal,
     onEvent,
   } = input;
 
@@ -66,10 +76,6 @@ export async function executeRun(input: ExecuteRunInput): Promise<void> {
   });
   onEvent?.({ type: "tools_discovered", payload: { tools: toolsSummary } });
 
-  // first spawn all mcp servers then list all the tools in Tools array then in
-  // toolRouting map tools to its mcp client
-  // then write to DB tool_discovered event
-
   const messages: Anthropic.MessageParam[] = [{ role: "user", content: task }];
 
   let totalInput = 0;
@@ -78,21 +84,42 @@ export async function executeRun(input: ExecuteRunInput): Promise<void> {
   let totalCacheCreate = 0;
   let turn = 0;
 
+  const checkCancelled = () => {
+    if (signal?.aborted) throw new CancelledError();
+  };
+
+  const emitUsageUpdate = () => {
+    const usage = {
+      input_tokens: totalInput,
+      output_tokens: totalOutput,
+      cache_read_input_tokens: totalCacheRead,
+      cache_creation_input_tokens: totalCacheCreate,
+    };
+    const cost_usd = computeCost(model, usage);
+    const payload = { ...usage, cost_usd };
+    writeEvent(db, runId, "usage_update", payload);
+    onEvent?.({ type: "usage_update", payload });
+  };
+
   try {
     while (true) {
+      checkCancelled();
       turn++;
       if (turn > maxTurns) {
         writeEvent(db, runId, "max_turns_exceeded", { limit: maxTurns });
         throw new Error(`max turns exceeded (${maxTurns})`);
       }
 
-      const stream = anthropic.messages.stream({
-        model,
-        max_tokens: maxTokens,
-        system: systemPrompt,
-        tools: TOOLS,
-        messages,
-      });
+      const stream = anthropic.messages.stream(
+        {
+          model,
+          max_tokens: maxTokens,
+          system: systemPrompt,
+          tools: TOOLS,
+          messages,
+        },
+        signal ? { signal } : {},
+      );
 
       for await (const event of stream) {
         writeEvent(db, runId, event.type, event);
@@ -105,6 +132,8 @@ export async function executeRun(input: ExecuteRunInput): Promise<void> {
       totalCacheRead += final.usage.cache_read_input_tokens ?? 0;
       totalCacheCreate += final.usage.cache_creation_input_tokens ?? 0;
 
+      emitUsageUpdate();
+
       messages.push({ role: "assistant", content: final.content });
 
       if (final.stop_reason !== "tool_use") break;
@@ -112,6 +141,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<void> {
       const toolResults: Anthropic.ToolResultBlockParam[] = [];
       for (const block of final.content) {
         if (block.type !== "tool_use") continue;
+        checkCancelled();
 
         writeEvent(db, runId, "mcp_request", {
           tool_use_id: block.id,
@@ -170,13 +200,28 @@ export async function executeRun(input: ExecuteRunInput): Promise<void> {
       messages.push({ role: "user", content: toolResults });
     }
 
-    completeRun(db, runId, {
+    const finalUsage = {
       input_tokens: totalInput,
       output_tokens: totalOutput,
       cache_read_input_tokens: totalCacheRead,
       cache_creation_input_tokens: totalCacheCreate,
-    });
+    };
+    completeRun(db, runId, finalUsage, computeCost(model, finalUsage));
   } catch (err) {
+    const finalUsage = {
+      input_tokens: totalInput,
+      output_tokens: totalOutput,
+      cache_read_input_tokens: totalCacheRead,
+      cache_creation_input_tokens: totalCacheCreate,
+    };
+
+    if (err instanceof CancelledError || signal?.aborted) {
+      writeEvent(db, runId, "cancelled", { reason: "user_request" });
+      onEvent?.({ type: "cancelled", payload: { reason: "user_request" } });
+      cancelRun(db, runId, finalUsage, computeCost(model, finalUsage));
+      return;
+    }
+
     const msg = err instanceof Error ? err.message : String(err);
     errorRun(db, runId, msg);
     throw err;
