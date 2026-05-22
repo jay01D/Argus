@@ -1,4 +1,8 @@
+import { existsSync, readdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
+import Database from "better-sqlite3";
 import { Router } from "express";
 import { env } from "../config/env.js";
 import { getDb } from "../db/connection.js";
@@ -15,6 +19,10 @@ import { fail, ok } from "../utils/response.js";
 
 const db = getDb();
 const anthropic = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY ?? "" });
+
+// mcphawk writes per-run wire DBs here (agent.ts also resolves to this same path)
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const WIRES_DIR = resolve(__dirname, "../../wires");
 
 export const runsRouter: Router = Router();
 
@@ -88,4 +96,46 @@ runsRouter.get("/:runId/events", (req, res) => {
   const sinceId = Number(req.query.sinceId ?? 0) || 0;
   const events = getEvents(db, req.params.runId, sinceId);
   res.json(ok(events));
+});
+
+// reads mcphawk's per-run SQLite files and returns the JSON-RPC frames
+runsRouter.get("/:runId/wires", (req, res) => {
+  const runId = req.params.runId;
+  if (!existsSync(WIRES_DIR)) {
+    res.json(ok([]));
+    return;
+  }
+  const files = readdirSync(WIRES_DIR).filter(
+    (f) => f.startsWith(`${runId}-`) && f.endsWith(".db"),
+  );
+
+  type Frame = {
+    id: number;
+    ts: number;
+    direction: string;
+    kind: string;
+    method: string | null;
+    tool_name: string | null;
+    jsonrpc_id: string | null;
+    is_error: number;
+    raw: string;
+  };
+
+  const all: Frame[] = [];
+  for (const f of files) {
+    try {
+      const wireDb = new Database(join(WIRES_DIR, f), { readonly: true });
+      const rows = wireDb
+        .prepare(
+          "SELECT id, ts, direction, kind, method, tool_name, jsonrpc_id, is_error, raw FROM messages ORDER BY ts ASC",
+        )
+        .all() as Frame[];
+      wireDb.close();
+      all.push(...rows);
+    } catch (err) {
+      console.error(`failed reading wire db ${f}:`, err);
+    }
+  }
+  all.sort((a, b) => a.ts - b.ts);
+  res.json(ok(all));
 });

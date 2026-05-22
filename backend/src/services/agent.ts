@@ -1,8 +1,16 @@
+import { mkdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type Anthropic from "@anthropic-ai/sdk";
 import type Database from "better-sqlite3";
 import { callTool, closeMcp, spawnMcpServer } from "./mcp.js";
 import { computeCost } from "./pricing.js";
 import { cancelRun, completeRun, errorRun, writeEvent } from "./runs.js";
+
+// where mcphawk dumps wire-level JSON-RPC for each run, one .db per MCP server
+// path is backend/wires/, resolved from this file's location so cwd doesn't matter
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const WIRES_DIR = resolve(__dirname, "../../wires");
 
 export interface McpServerSpec {
   command: string;
@@ -50,7 +58,23 @@ export async function executeRun(input: ExecuteRunInput): Promise<void> {
     onEvent,
   } = input;
 
-  const mcpClients = await Promise.all(mcpServers.map((s) => spawnMcpServer(s.command, s.args)));
+  // wrap each MCP server with mcphawk so wire-level frames get captured to a .db file
+  // mcphawk must be installed globally: `npm install -g mcphawk`
+  mkdirSync(WIRES_DIR, { recursive: true });
+  const wrappedSpecs = mcpServers.map((s, i) => ({
+    command: "mcphawk",
+    args: [
+      "--db",
+      join(WIRES_DIR, `${runId}-${i}.db`),
+      "--no-dashboard",
+      "--quiet",
+      "--",
+      s.command,
+      ...s.args,
+    ],
+  }));
+
+  const mcpClients = await Promise.all(wrappedSpecs.map((s) => spawnMcpServer(s.command, s.args)));
 
   const toolRouting = new Map<string, (typeof mcpClients)[number]>();
   const TOOLS: Anthropic.Tool[] = [];

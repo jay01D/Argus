@@ -23,6 +23,9 @@ argus.db-*
 mcphawk.db
 mcphawk.db-*
 
+# mcphawk wire DBs (one per run, written by mcphawk wrapper)
+backend/wires/
+
 # AI tooling (per feedback_ai_transparency.md)
 CLAUDE.md
 .claude/

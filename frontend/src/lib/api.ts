@@ -41,3 +41,20 @@ export function listRuns(): Promise<RunRow[]> {
 export function cancelRun(runId: string): Promise<{ runId: string }> {
   return api(`/api/runs/${runId}/cancel`, { method: "POST" });
 }
+
+// one row per JSON-RPC frame that flowed in/out of an MCP server, captured by mcphawk
+export interface WireFrame {
+  id: number;
+  ts: number;
+  direction: string; // "client_to_server" or "server_to_client"
+  kind: string; // "msg", "notification", etc.
+  method: string | null;
+  tool_name: string | null;
+  jsonrpc_id: string | null;
+  is_error: number;
+  raw: string; // the original JSON-RPC text
+}
+
+export function getWires(runId: string): Promise<WireFrame[]> {
+  return api(`/api/runs/${runId}/wires`);
+}

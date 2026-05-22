@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
-import { cancelRun, getEvents, getRun, WS_BASE } from "@/lib/api";
+import { cancelRun, getEvents, getRun, getWires, type WireFrame, WS_BASE } from "@/lib/api";
 import type { RunRow } from "@/lib/types";
 
 interface TimelineEvent {
@@ -22,6 +22,8 @@ export default function RunPage() {
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
   const [liveCost, setLiveCost] = useState<number | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [wires, setWires] = useState<WireFrame[] | null>(null);
+  const [wiresLoading, setWiresLoading] = useState(false);
 
   useEffect(() => {
     if (!runId) return;
@@ -130,6 +132,19 @@ export default function RunPage() {
     }
   }
 
+  async function loadWires() {
+    if (!runId) return;
+    setWiresLoading(true);
+    try {
+      const data = await getWires(runId);
+      setWires(data);
+    } catch (err) {
+      console.error("loading wires failed:", err);
+    } finally {
+      setWiresLoading(false);
+    }
+  }
+
   if (error) {
     return (
       <div className="space-y-2">
@@ -221,6 +236,49 @@ export default function RunPage() {
             })
           )}
         </div>
+      </section>
+
+      <section>
+        <div className="flex items-center justify-between mb-2">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+            Wire frames {wires ? `(${wires.length})` : ""}
+          </h2>
+          <Button onClick={loadWires} disabled={wiresLoading} size="sm" variant="outline">
+            {wiresLoading ? "Loading…" : wires ? "Refresh" : "Show wire frames"}
+          </Button>
+        </div>
+        {wires && (
+          <div className="rounded-md border border-border divide-y divide-border max-h-[400px] overflow-y-auto">
+            {wires.length === 0 ? (
+              <p className="px-3 py-3 text-sm text-muted-foreground">
+                No wire frames captured. (mcphawk may not be installed, or the run had no MCP
+                servers.)
+              </p>
+            ) : (
+              wires.map((w) => (
+                <div
+                  key={w.id}
+                  className="px-3 py-1.5 font-mono text-xs flex items-center gap-2 flex-wrap"
+                >
+                  <span className="text-muted-foreground shrink-0">
+                    {new Date(w.ts).toLocaleTimeString()}
+                  </span>
+                  <span
+                    className={
+                      w.direction === "client_to_server" ? "text-blue-400" : "text-green-400"
+                    }
+                  >
+                    {w.direction === "client_to_server" ? "→" : "←"}
+                  </span>
+                  <span className="text-zinc-400">{w.kind}</span>
+                  {w.method && <span className="text-yellow-400">{w.method}</span>}
+                  {w.tool_name && <span className="text-cyan-400">{w.tool_name}</span>}
+                  {w.is_error === 1 && <span className="text-red-400">error</span>}
+                </div>
+              ))
+            )}
+          </div>
+        )}
       </section>
     </div>
   );
