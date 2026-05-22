@@ -8,6 +8,7 @@ import { env } from "../config/env.js";
 import { getDb } from "../db/connection.js";
 import { createRunSchema } from "../schemas/runs.js";
 import { executeRun } from "../services/agent.js";
+import { callTool, closeMcp, spawnMcpServer } from "../services/mcp.js";
 import {
   abortRun,
   broadcast,
@@ -43,6 +44,8 @@ runsRouter.post("/", (req, res) => {
     model: body.model,
     systemPrompt: body.systemPrompt,
     task: body.task,
+    // store the original server configs so replay can re-spawn the same servers later
+    serverConfigs: body.mcpServers,
   });
 
   const controller = new AbortController();
@@ -76,6 +79,97 @@ runsRouter.post("/:runId/cancel", (req, res) => {
     return;
   }
   res.json(ok({ runId: req.params.runId }, "cancel signaled"));
+});
+
+// re-execute a single past tool call against a freshly spawned MCP server.
+// note: we don't wrap with mcphawk on replay — replay is a "fresh check," not a new trace.
+runsRouter.post("/replay/:eventId", async (req, res) => {
+  const eventId = Number(req.params.eventId);
+  if (!Number.isFinite(eventId) || eventId <= 0) {
+    res.status(400).json(fail("invalid_event_id", "eventId must be a positive number"));
+    return;
+  }
+
+  // look up the original tool_executed event in our events table
+  const eventRow = db.prepare("SELECT * FROM events WHERE id = ?").get(eventId) as
+    | { id: number; run_id: string; type: string; payload_json: string }
+    | undefined;
+
+  if (!eventRow) {
+    res.status(404).json(fail("not_found", "event not found"));
+    return;
+  }
+  if (eventRow.type !== "tool_executed") {
+    res.status(400).json(fail("not_replayable", `event type '${eventRow.type}' is not replayable`));
+    return;
+  }
+
+  const payload = JSON.parse(eventRow.payload_json) as {
+    tool_use_id: string;
+    name: string;
+    input: Record<string, unknown>;
+    output: string;
+    server_index?: number; // present on tool_executed events from Phase 6b onwards
+  };
+
+  // get the run row to read the saved server configs (we need them to re-spawn the MCP server)
+  const run = getRun(db, eventRow.run_id);
+  if (!run) {
+    res.status(404).json(fail("not_found", "run not found"));
+    return;
+  }
+
+  const serverConfigs = JSON.parse(run.server_configs_json) as {
+    command: string;
+    args: string[];
+  }[];
+
+  if (serverConfigs.length === 0) {
+    res.status(400).json(fail("no_servers", "no MCP servers were configured for this run"));
+    return;
+  }
+
+  // pick the right server config using the index saved on the event.
+  // old runs (pre-Phase 6b multi-server fix) won't have server_index — fall back to 0.
+  const serverIndex = payload.server_index ?? 0;
+  const spec = serverConfigs[serverIndex];
+  if (!spec) {
+    res
+      .status(400)
+      .json(
+        fail(
+          "no_servers",
+          `no server config at index ${serverIndex} (run has ${serverConfigs.length} servers)`,
+        ),
+      );
+    return;
+  }
+
+  let replayOutput = "";
+  let replayError: string | null = null;
+  try {
+    const client = await spawnMcpServer(spec.command, spec.args);
+    try {
+      const result = await callTool(client, payload.name, payload.input);
+      replayOutput = result.text;
+    } finally {
+      await closeMcp(client);
+    }
+  } catch (err) {
+    replayError = err instanceof Error ? err.message : String(err);
+  }
+
+  res.json(
+    ok({
+      eventId,
+      name: payload.name,
+      input: payload.input,
+      original: payload.output,
+      replay: replayOutput,
+      match: replayError == null && payload.output === replayOutput,
+      error: replayError,
+    }),
+  );
 });
 
 runsRouter.get("/", (_req, res) => {

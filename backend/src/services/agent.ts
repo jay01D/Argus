@@ -20,6 +20,8 @@ export interface McpServerSpec {
 export interface AgentEvent {
   type: string;
   payload: unknown;
+  // DB id of the corresponding events row — frontend uses this as the replay key
+  dbId?: number;
 }
 
 export interface ExecuteRunInput {
@@ -76,9 +78,17 @@ export async function executeRun(input: ExecuteRunInput): Promise<void> {
 
   const mcpClients = await Promise.all(wrappedSpecs.map((s) => spawnMcpServer(s.command, s.args)));
 
-  const toolRouting = new Map<string, (typeof mcpClients)[number]>();
+  // for each tool name, remember (a) which spawned client to call and (b) which server INDEX
+  // in the user's original mcpServers list — the index is what replay needs to re-spawn the
+  // right server.
+  const toolRouting = new Map<
+    string,
+    { client: (typeof mcpClients)[number]; serverIndex: number }
+  >();
   const TOOLS: Anthropic.Tool[] = [];
-  for (const client of mcpClients) {
+  for (let i = 0; i < mcpClients.length; i++) {
+    const client = mcpClients[i];
+    if (!client) continue;
     const discovered = await client.listTools();
     for (const t of discovered.tools) {
       TOOLS.push({
@@ -86,7 +96,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<void> {
         description: t.description ?? "",
         input_schema: t.inputSchema as Anthropic.Tool["input_schema"],
       });
-      toolRouting.set(t.name, client);
+      toolRouting.set(t.name, { client, serverIndex: i });
     }
   }
 
@@ -181,10 +191,11 @@ export async function executeRun(input: ExecuteRunInput): Promise<void> {
           },
         });
 
-        const client = toolRouting.get(block.name);
-        if (!client) {
+        const route = toolRouting.get(block.name);
+        if (!route) {
           throw new Error(`no MCP server owns tool: ${block.name}`);
         }
+        const { client, serverIndex } = route;
 
         const mcpResult = await callTool(
           client,
@@ -207,11 +218,20 @@ export async function executeRun(input: ExecuteRunInput): Promise<void> {
           },
         });
 
-        writeEvent(db, runId, "tool_executed", {
+        // capture the DB id so the frontend can use it as the replay key later
+        // server_index lets replay know which entry in serverConfigs to re-spawn
+        const toolExecutedPayload = {
           tool_use_id: block.id,
           name: block.name,
           input: block.input,
           output: resultText,
+          server_index: serverIndex,
+        };
+        const toolExecutedId = writeEvent(db, runId, "tool_executed", toolExecutedPayload);
+        onEvent?.({
+          type: "tool_executed",
+          payload: toolExecutedPayload,
+          dbId: toolExecutedId,
         });
 
         toolResults.push({

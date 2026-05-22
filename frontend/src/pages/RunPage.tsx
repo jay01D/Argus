@@ -1,7 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
-import { cancelRun, getEvents, getRun, getWires, type WireFrame, WS_BASE } from "@/lib/api";
+import {
+  cancelRun,
+  getEvents,
+  getRun,
+  getWires,
+  type ReplayResult,
+  replayTool,
+  type WireFrame,
+  WS_BASE,
+} from "@/lib/api";
 import type { RunRow } from "@/lib/types";
 
 interface TimelineEvent {
@@ -9,6 +18,8 @@ interface TimelineEvent {
   payload: unknown;
   ts: number;
   localId: number;
+  // DB id when we know it (from REST fetch or WS dbId field). Only present for tool_executed.
+  dbId?: number;
 }
 
 type ConnectionStatus = "loading" | "connected" | "closed";
@@ -24,6 +35,9 @@ export default function RunPage() {
   const [cancelling, setCancelling] = useState(false);
   const [wires, setWires] = useState<WireFrame[] | null>(null);
   const [wiresLoading, setWiresLoading] = useState(false);
+  // replay results keyed by event dbId — one entry per replayed event
+  const [replays, setReplays] = useState<Record<number, ReplayResult>>({});
+  const [replayingId, setReplayingId] = useState<number | null>(null);
 
   useEffect(() => {
     if (!runId) return;
@@ -45,6 +59,8 @@ export default function RunPage() {
           payload: JSON.parse(e.payload_json) as unknown,
           ts: e.ts,
           localId: localIdCounter++,
+          // every REST event carries its DB id, useful for replaying tool_executed rows
+          dbId: e.id,
         }));
         setEvents(parsed);
 
@@ -63,6 +79,7 @@ export default function RunPage() {
           const data = JSON.parse(msg.data) as {
             type: string;
             payload: unknown;
+            dbId?: number;
           };
           if (data.type === "ws_connected") return;
           setEvents((prev) => [
@@ -72,6 +89,7 @@ export default function RunPage() {
               payload: data.payload,
               ts: Date.now(),
               localId: localIdCounter++,
+              dbId: data.dbId,
             },
           ]);
           if (data.type === "usage_update") {
@@ -145,6 +163,19 @@ export default function RunPage() {
     }
   }
 
+  async function handleReplay(dbId: number) {
+    if (replayingId !== null) return;
+    setReplayingId(dbId);
+    try {
+      const result = await replayTool(dbId);
+      setReplays((prev) => ({ ...prev, [dbId]: result }));
+    } catch (err) {
+      console.error("replay failed:", err);
+    } finally {
+      setReplayingId(null);
+    }
+  }
+
   if (error) {
     return (
       <div className="space-y-2">
@@ -207,29 +238,72 @@ export default function RunPage() {
           ) : (
             events.map((e) => {
               const expanded = expandedIds.has(e.localId);
+              const isReplayable = e.type === "tool_executed" && typeof e.dbId === "number";
+              const replayResult = e.dbId != null ? replays[e.dbId] : undefined;
               return (
                 <div key={e.localId} className="px-3 py-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExpandedIds((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(e.localId)) next.delete(e.localId);
-                        else next.add(e.localId);
-                        return next;
-                      });
-                    }}
-                    className="w-full text-left flex items-center gap-3 font-mono text-xs"
-                  >
-                    <span className="text-muted-foreground shrink-0">
-                      {new Date(e.ts).toLocaleTimeString()}
-                    </span>
-                    <span className={typeColor(e.type)}>{e.type}</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExpandedIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(e.localId)) next.delete(e.localId);
+                          else next.add(e.localId);
+                          return next;
+                        });
+                      }}
+                      className="flex-1 text-left flex items-center gap-3 font-mono text-xs"
+                    >
+                      <span className="text-muted-foreground shrink-0">
+                        {new Date(e.ts).toLocaleTimeString()}
+                      </span>
+                      <span className={typeColor(e.type)}>{e.type}</span>
+                    </button>
+                    {isReplayable && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleReplay(e.dbId as number)}
+                        disabled={replayingId !== null}
+                      >
+                        {replayingId === e.dbId ? "Replaying…" : "Replay"}
+                      </Button>
+                    )}
+                  </div>
                   {expanded && (
                     <pre className="mt-2 text-xs bg-muted p-2 rounded overflow-x-auto">
                       {JSON.stringify(e.payload, null, 2)}
                     </pre>
+                  )}
+                  {replayResult && (
+                    <div className="mt-2 grid grid-cols-2 gap-2 text-xs font-mono">
+                      <div className="rounded border border-border p-2">
+                        <p className="text-muted-foreground mb-1">Original</p>
+                        <pre className="whitespace-pre-wrap">{replayResult.original}</pre>
+                      </div>
+                      <div
+                        className={`rounded border p-2 ${
+                          replayResult.error
+                            ? "border-red-500 bg-red-950/30"
+                            : replayResult.match
+                              ? "border-green-700 bg-green-950/30"
+                              : "border-orange-500 bg-orange-950/30"
+                        }`}
+                      >
+                        <p className="text-muted-foreground mb-1">
+                          Replay{" "}
+                          {replayResult.match
+                            ? "(match)"
+                            : replayResult.error
+                              ? "(error)"
+                              : "(differs)"}
+                        </p>
+                        <pre className="whitespace-pre-wrap">
+                          {replayResult.error ?? replayResult.replay}
+                        </pre>
+                      </div>
+                    </div>
                   )}
                 </div>
               );

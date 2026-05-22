@@ -5,6 +5,8 @@ export interface CreateRunInput {
   model: string;
   systemPrompt: string;
   task: string;
+  // raw shape of `mcpServers` from the request body — stored verbatim so replay can re-spawn them
+  serverConfigs?: unknown[];
 }
 
 export interface UsageStats {
@@ -17,10 +19,11 @@ export interface UsageStats {
 export function createRun(db: Database.Database, input: CreateRunInput): string {
   const id = `r_${randomUUID()}`;
   const now = Date.now();
+  const serverConfigsJson = JSON.stringify(input.serverConfigs ?? []);
   db.prepare(
-    `INSERT INTO runs (id, model, system_prompt, task, status, created_at, started_at)
-       VALUES (?, ?, ?, ?, 'running', ?, ?)`,
-  ).run(id, input.model, input.systemPrompt, input.task, now, now);
+    `INSERT INTO runs (id, model, system_prompt, task, server_configs_json, status, created_at, started_at)
+       VALUES (?, ?, ?, ?, ?, 'running', ?, ?)`,
+  ).run(id, input.model, input.systemPrompt, input.task, serverConfigsJson, now, now);
   return id;
 }
 
@@ -88,16 +91,21 @@ export function cancelRun(
   );
 }
 
+// returns the new event's auto-increment id so callers can include it in onEvent
+// (the frontend uses it as the replay key)
 export function writeEvent(
   db: Database.Database,
   runId: string,
   type: string,
   payload: unknown,
-): void {
-  db.prepare(
-    `INSERT INTO events (run_id, type, payload_json, ts)
+): number {
+  const result = db
+    .prepare(
+      `INSERT INTO events (run_id, type, payload_json, ts)
        VALUES (?, ?, ?, ?)`,
-  ).run(runId, type, JSON.stringify(payload), Date.now());
+    )
+    .run(runId, type, JSON.stringify(payload), Date.now());
+  return Number(result.lastInsertRowid);
 }
 
 export interface RunRow {
@@ -105,6 +113,7 @@ export interface RunRow {
   model: string;
   system_prompt: string;
   task: string;
+  server_configs_json: string; // JSON string of original mcpServers — used by replay
   status: string;
   total_input_tokens: number;
   total_output_tokens: number;

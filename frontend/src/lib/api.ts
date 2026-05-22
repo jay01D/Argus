@@ -58,3 +58,18 @@ export interface WireFrame {
 export function getWires(runId: string): Promise<WireFrame[]> {
   return api(`/api/runs/${runId}/wires`);
 }
+
+// what the backend returns after re-running one past tool call
+export interface ReplayResult {
+  eventId: number;
+  name: string;
+  input: Record<string, unknown>;
+  original: string;
+  replay: string;
+  match: boolean;
+  error: string | null;
+}
+
+export function replayTool(eventId: number): Promise<ReplayResult> {
+  return api(`/api/runs/replay/${eventId}`, { method: "POST" });
+}
